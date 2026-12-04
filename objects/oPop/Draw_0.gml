@@ -38,7 +38,7 @@ for (var i = 0; i < array_length(lv.beams); i++){
 		setCol(cWood, 1);
 		for (var j = 0; j < 7; j++){
 			var _a = _pts[j], _b = _pts[(j + 1) mod 7];
-			draw_line_width(_a[0], _a[1], _b[0], _b[1], 3);
+			lineRound(_a[0], _a[1], _b[0], _b[1], 3);
 		}
 		cRestore();
 	}else{
@@ -161,7 +161,7 @@ if (handState == "aim") && (aiming){
 	}
 	//touwtje van waar je klikte naar de muis
 	setCol(cCream, 0.25);
-	draw_line_width(aimSX, aimSY, mouse_x, mouse_y, 2);
+	draw_line_width(aimSX, aimSY, roomMouseX(), roomMouseY(), 2);
 	fillCircle(aimSX, aimSY, 6, cCream, 0.3);
 }
 #endregion
@@ -207,8 +207,8 @@ if !(won){
 		//beentjes
 		var _lA = _walking ? sin(_ph) * 4 : 0;
 		setCol(make_color_rgb(168, 85, 29), 1);
-		draw_line_width(-5, -6, -5 + _lA, 0, 3);
-		draw_line_width(5, -6, 5 - _lA, 0, 3);
+		lineRound(-5, -6, -5 + _lA, 0, 3);
+		lineRound(5, -6, 5 - _lA, 0, 3);
 
 		cTranslate(0, -4 - _bob); cRotate(p.vx / 2200);
 		drawKernel(true, c_white, 1);
@@ -271,12 +271,14 @@ cReset();
 if (flash > 0){ fillRect(0, 0, W, H, make_color_rgb(255, 248, 225), min(0.5, flash * 0.35)); }
 
 #region HUD
-fillRR(216, 24, 200, 72, 22, cDark, 0.55);
-drawTxt(234, 50, lv.name, 20, cCream, 1, fa_left);
-drawTxt(234, 81, "Level", 14, cCream, 0.7, fa_left);
+//level-kaartje, gecentreerd bovenin (breder als de naam lang is)
+var _bw = max(200, textW(lv.name, 20) + 44, levelRowW() + 44);
+fillRR(W / 2 - _bw / 2, 24, _bw, 72, 22, cDark, 0.55);
+drawTxt(W / 2, 50, lv.name, 20, cCream, 1, fa_center);
+drawTxt(W / 2 - levelRowW() / 2, 81, "Level", 14, cCream, 0.7, fa_left);
 for (var i = 0; i < array_length(LEVELS); i++){
-	if (i == li){ fillCircle(300 + i * 12, 82, 5, cYellow, 1); }
-	else{ fillCircle(300 + i * 12, 82, 3.8, cCream, 0.35); }
+	if (i == li){ fillCircle(levelDotX(i), 82, 5, cYellow, 1); }
+	else{ fillCircle(levelDotX(i), 82, 3.8, cCream, 0.35); }
 }
 
 //herstart-knop

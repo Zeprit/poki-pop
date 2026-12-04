@@ -18,7 +18,10 @@ randomize();
 		flickMin: 300,		//snelheid bij een korte trek
 		flickMax: 1150,		//snelheid bij een volle trek
 		dragMin: 30,		//minimale trek-afstand met de muis
-		dragMax: 220		//vanaf deze afstand is het volle kracht
+		dragMax: 220,		//vanaf deze afstand is het volle kracht
+
+		//tekst
+		letterSpacing: 0.06	//extra ruimte tussen letters (deel van de lettergrootte)
 	};
 #endregion
 
@@ -103,16 +106,94 @@ randomize();
 #region window
 	//past het scherm in, ook als dit niet de eerste room is
 	var _s = min(1, (display_get_height() - 140) / H);
-	window_set_size(W * _s, H * _s);
-	surface_resize(application_surface, W, H);
-	call_later(2, time_source_units_frames, function(){ window_center(); });
-	draw_set_circle_precision(32);
+	var _ww = round(W * _s), _wh = round(H * _s);
+	inBrowser = (os_browser != browser_not_a_browser);
+	lastBW = 0;
+	lastBH = 0;
+
+	//in de browser: zo groot mogelijk, van boven tot onder (of van links tot rechts), in het midden
+	//het canvas krijgt een CSS-grootte (hoe groot het op de pagina staat) en een echte grootte
+	//van CSS x devicePixelRatio (hoeveel pixels er getekend worden), net als in het origineel
+	lastDpr = 1;
+	fitBrowser = function(){
+		lastBW = browser_width;
+		lastBH = browser_height;
+		lastDpr = pop_get_dpr();
+		var _f = min(browser_width / W, browser_height / H);
+		var _cw = floor(W * _f), _ch = floor(H * _f);
+		var _w = round(_cw * lastDpr), _h = round(_ch * lastDpr);
+		window_set_size(_w, _h);
+		pop_set_canvas_css(_cw, _ch, floor((browser_width - _cw) / 2), floor((browser_height - _ch) / 2));
+		return [_w, _h];
+	};
+
+	if (inBrowser){
+		var _bs = fitBrowser();
+		_ww = _bs[0];
+		_wh = _bs[1];
+	}else{
+		window_set_size(_ww, _wh);
+		call_later(2, time_source_units_frames, function(){ window_center(); });
+	}
+
+	//camera: het spel rekent in 540x960, maar tekent op een veel groter plaatje
+	view_enabled = true;
+	view_visible[0] = true;
+	view_camera[0] = camera_create_view(0, 0, W, H);
+
+	//supersampling: teken op 2x de venstergrootte en verklein het glad (Post Draw)
+	//dit werkt ook in de browser, waar GameMaker geen anti-aliasing (MSAA) kan aanzetten
+	ssaa = 2;
+	winW = 0;
+	winH = 0;
+	application_surface_draw_enable(false);
+	fitView = function(_w, _h){
+		if (_w <= 0) || (_h <= 0){ return; }
+		winW = _w;
+		winH = _h;
+		var _f = min(ssaa, 4096 / max(_w, _h));	//niet groter dan wat de videokaart aankan
+		var _sw = round(_w * _f), _sh = round(_h * _f);
+		view_xport[0] = 0;
+		view_yport[0] = 0;
+		view_wport[0] = _sw;
+		view_hport[0] = _sh;
+		surface_resize(application_surface, _sw, _sh);
+	};
+	fitView(_ww, _wh);
+
+	//muis in spelcoördinaten (los van hoe groot het plaatje is)
+	roomMouseX = function(){
+		if (inBrowser){ return pop_mouse_u() * W; }
+		return window_mouse_get_x() / max(1, window_get_width()) * W;
+	};
+	roomMouseY = function(){
+		if (inBrowser){ return pop_mouse_v() * H; }
+		return window_mouse_get_y() / max(1, window_get_height()) * H;
+	};
+
+	//op de desktop kan er ook nog MSAA bovenop
+	if (os_browser == browser_not_a_browser){
+		var _aa = 0;
+		if (display_aa & 8){ _aa = 8; }
+		else if (display_aa & 4){ _aa = 4; }
+		else if (display_aa & 2){ _aa = 2; }
+		display_reset(_aa, true);
+	}
+
+	draw_set_circle_precision(64);	//rondere cirkels (64 is het maximum)
 #endregion
 
 #region font
-	//maak een font-asset "fntPop" aan (bv. Fredoka of Trebuchet MS, bold, ~40) voor mooiere tekst
-	popFont = asset_get_index("fntPop");
-	if (popFont != -1){ draw_set_font(popFont); }
+	//font-asset "fntPop": Fredoka SemiBold, ~48, met SDF aangevinkt
+	//SDF = de letters worden als vorm opgeslagen ipv als plaatje, dus ze blijven op elke grootte scherp
+	//direct bij naam aanroepen: via asset_get_index haalt GameMaker het font weg bij het compileren
+	//(ongebruikte assets worden automatisch verwijderd, en een naam in een string telt niet als gebruik)
+	popFont = fntPop;
+	popSdf = false;
+	if (popFont != -1){
+		draw_set_font(popFont);
+		popSdf = font_get_sdf_enabled(popFont);
+	}
 	fontPx = string_height("M") / 1.2;
 #endregion
 
@@ -175,24 +256,62 @@ randomize();
 		draw_primitive_end();
 	};
 
+	//breedte van een tekst in font-pixels, mét letterafstand
+	textWRaw = function(_s){
+		var _n = string_length(_s);
+		var _w = 0;
+		for (var i = 1; i <= _n; i++){ _w += string_width(string_char_at(_s, i)); }
+		return _w + max(0, _n - 1) * T.letterSpacing * fontPx;
+	};
+
 	textW = function(_s, _px){
 		if (popFont != -1){ draw_set_font(popFont); }
-		return string_width(_s) * (_px / fontPx);
+		return textWRaw(_s) * (_px / fontPx);
+	};
+
+	//HUD: rij "Level ● ● ●" gecentreerd bovenin (gebruikt door Draw én de klik in Step)
+	levelRowW = function(){ return textW("Level", 14) + 14 + (array_length(LEVELS) - 1) * 12; };
+	levelDotX = function(_i){ return W / 2 - levelRowW() / 2 + textW("Level", 14) + 14 + _i * 12; };
+
+	//tekent de tekst letter voor letter, zodat er wat lucht tussen de letters zit
+	txtRun = function(_x, _y, _s, _sc, _ang, _col, _alpha, _ha){
+		var _n = string_length(_s);
+		var _gap = T.letterSpacing * fontPx;
+		var _o = 0;
+		if (_ha == fa_center){ _o = -textWRaw(_s) / 2; }
+		else if (_ha == fa_right){ _o = -textWRaw(_s); }
+		var _dx = lengthdir_x(_sc, _ang), _dy = lengthdir_y(_sc, _ang);
+		for (var i = 1; i <= _n; i++){
+			var _c = string_char_at(_s, i);
+			if (_c != " "){ draw_text_transformed_color(_x + _dx * _o, _y + _dy * _o, _c, _sc, _sc, _ang, _col, _col, _col, _col, _alpha); }
+			_o += string_width(_c) + _gap;
+		}
 	};
 
 	drawTxt = function(_x, _y, _s, _px, _col, _alpha, _ha, _ow = 0, _ocol = c_black, _rot = 0){
 		if (popFont != -1){ draw_set_font(popFont); }
-		draw_set_halign(_ha);
+		draw_set_halign(fa_left);
 		draw_set_valign(fa_middle);
 		var _sc = _px / fontPx;
 		var _ang = -radtodeg(_rot);
-		if (_ow > 0){
+		if (_ow > 0) && (popSdf){
+			//SDF-font: eerst alle omlijningen, daarna alle letters erover
+			//(zo valt de rand van een letter nooit over de vorige letter heen)
+			font_enable_effects(popFont, true, {
+				outlineEnable: true,
+				outlineDistance: _ow / _sc,		//in font-pixels, vóór het schalen
+				outlineColour: _ocol,
+				outlineAlpha: 1
+			});
+			txtRun(_x, _y, _s, _sc, _ang, _ocol, _alpha, _ha);
+			font_enable_effects(popFont, false);
+		}else if (_ow > 0){
 			for (var i = 0; i < 12; i++){
 				var _t = (i / 12) * 2 * pi;
-				draw_text_transformed_color(_x + cos(_t) * _ow, _y + sin(_t) * _ow, _s, _sc, _sc, _ang, _ocol, _ocol, _ocol, _ocol, _alpha);
+				txtRun(_x + cos(_t) * _ow, _y + sin(_t) * _ow, _s, _sc, _ang, _ocol, _alpha, _ha);
 			}
 		}
-		draw_text_transformed_color(_x, _y, _s, _sc, _sc, _ang, _col, _col, _col, _col, _alpha);
+		txtRun(_x, _y, _s, _sc, _ang, _col, _alpha, _ha);
 		draw_set_halign(fa_left);
 		draw_set_valign(fa_top);
 	};
@@ -225,8 +344,8 @@ randomize();
 	];
 	for (var c = 0; c < 2; c++){
 		var _p = _curves[c];
-		for (var i = 0; i < 14; i++){
-			var _u = i / 14, _iu = 1 - _u;
+		for (var i = 0; i < 24; i++){
+			var _u = i / 24, _iu = 1 - _u;
 			var _bx = _iu*_iu*_iu*_p[0] + 3*_iu*_iu*_u*_p[2] + 3*_iu*_u*_u*_p[4] + _u*_u*_u*_p[6];
 			var _by = _iu*_iu*_iu*_p[1] + 3*_iu*_iu*_u*_p[3] + 3*_iu*_u*_u*_p[5] + _u*_u*_u*_p[7];
 			array_push(kernelPts, [_bx, _by]);
@@ -248,11 +367,22 @@ randomize();
 		}
 		draw_primitive_end();
 	};
-	drawKernelLine = function(_col){
+	//rand als echte dikke lijn (schaalt mee, net als in het origineel: 1.5 dik)
+	drawKernelLine = function(_col, _lw = 1.5){
 		var _n = array_length(kernelPts);
-		draw_primitive_begin(pr_linestrip);
-		for (var i = 0; i <= _n; i++){ var _pt = kernelPts[i mod _n]; draw_vertex_color(_pt[0], _pt[1], _col, 1); }
-		draw_primitive_end();
+		setCol(_col, 1);
+		for (var i = 0; i < _n; i++){
+			var _a = kernelPts[i], _b = kernelPts[(i + 1) mod _n];
+			draw_line_width(_a[0], _a[1], _b[0], _b[1], _lw);
+			draw_circle(_a[0], _a[1], _lw / 2, false);
+		}
+	};
+
+	//lijn met ronde uiteinden
+	lineRound = function(_x1, _y1, _x2, _y2, _lw){
+		draw_line_width(_x1, _y1, _x2, _y2, _lw);
+		draw_circle(_x1, _y1, _lw / 2, false);
+		draw_circle(_x2, _y2, _lw / 2, false);
 	};
 #endregion
 
@@ -505,6 +635,13 @@ randomize();
 	sfxSounds = [];
 	SR = 44100;
 
+	//correctie voor harde sprongen in een golf (tegen aliasing)
+	polyBlep = function(_t, _dt){
+		if (_t < _dt){ _t /= _dt; return _t + _t - _t * _t - 1; }
+		if (_t > 1 - _dt){ _t = (_t - 1) / _dt; return _t * _t + _t + _t + 1; }
+		return 0;
+	};
+
 	//layers: ["t", f0, f1, duur, golf, volume, delay] of ["n", duur, volume, freq, q, delay]
 	makeSound = function(_layers){
 		var _len = 0;
@@ -522,13 +659,20 @@ randomize();
 				var _start = floor(_l[6] * SR), _cnt = floor((_dur + 0.02) * SR), _ph = 0;
 				for (var j = 0; j < _cnt && _start + j < _n; j++){
 					var _tt = j / SR, _k = min(_tt / _dur, 1);
-					_ph += (_f0 * power(_f1 / _f0, _k)) / SR;
+					var _f = _f0 * power(_f1 / _f0, _k);
+					var _dph = _f / SR;
+					_ph += _dph;
 					_ph -= floor(_ph);
 					var _w;
 					if (_type == "sine"){ _w = sin(_ph * 2 * pi); }
-					else if (_type == "triangle"){ _w = 4 * abs(_ph - 0.5) - 1; }
-					else{ _w = (_ph < 0.5) ? 1 : -1; }
-					_mix[_start + j] += _w * _vol * power(0.001 / _vol, _k);
+					else if (_type == "triangle"){ _w = 4 * abs(frac(_ph + 0.75) - 0.5) - 1; }	//begint op 0, geen klik
+					else{
+						//blokgolf met zachte overgangen (PolyBLEP), anders kraakt hij door aliasing
+						_w = ((_ph < 0.5) ? 1 : -1) + polyBlep(_ph, _dph) - polyBlep(frac(_ph + 0.5), _dph);
+					}
+					//heel kort in- en uitfaden tegen klikjes
+					var _fade = min(1, j / (0.002 * SR), (_cnt - j) / (0.005 * SR));
+					_mix[_start + j] += _w * _vol * power(0.001 / _vol, _k) * _fade;
 				}
 			}else{
 				var _dur = _l[1], _vol = _l[2], _freq = _l[3], _q = _l[4];
@@ -538,7 +682,7 @@ randomize();
 				var _b0 = _al / _a0, _b2 = -_al / _a0, _a1 = (-2 * cos(_w0)) / _a0, _a2 = (1 - _al) / _a0;
 				var _x1 = 0, _x2 = 0, _y1 = 0, _y2 = 0;
 				for (var j = 0; j < _cnt && _start + j < _n; j++){
-					var _in = random_range(-1, 1) * power(1 - j / _cnt, 2);
+					var _in = random_range(-1, 1) * power(1 - j / _cnt, 2) * min(1, j / (0.001 * SR));
 					var _out = _b0 * _in + _b2 * _x2 - _a1 * _y1 - _a2 * _y2;
 					_x2 = _x1; _x1 = _in; _y2 = _y1; _y1 = _out;
 					_mix[_start + j] += _out * _vol;
@@ -547,53 +691,43 @@ randomize();
 		}
 
 		var _buf = buffer_create(_n * 2, buffer_fixed, 2);
-		for (var i = 0; i < _n; i++){ buffer_write(_buf, buffer_s16, clamp(round(_mix[i] * 0.8 * 32767), -32768, 32767)); }
+		for (var i = 0; i < _n; i++){
+			//zachte limiter ipv hard afkappen: harde pieken worden rond, niet gekraak
+			var _x = clamp(_mix[i] * 0.7, -3, 3);
+			var _y = _x * (27 + _x * _x) / (27 + 9 * _x * _x);
+			buffer_write(_buf, buffer_s16, clamp(round(_y * 0.95 * 32767), -32768, 32767));
+		}
 		var _snd = audio_create_buffer_sound(_buf, buffer_s16, SR, 0, _n * 2, audio_mono);
 		array_push(sfxBuffers, _buf);
 		array_push(sfxSounds, _snd);
 		return _snd;
 	};
 
-	sndPrepop = [];
-	sndPop = [];
-	//prepop kan één niveau hoger zijn dan de pop zelf (aanloop naar de volgende kettingpop)
-	for (var l = 0; l <= T.maxChain + 1; l++){
-		array_push(sndPrepop, makeSound([["t", 260 * (1 + l * 0.3), 520 * (1 + l * 0.4), 0.07 + l * 0.03, "sine", 0.18, 0]]));
-	}
-	for (var l = 0; l <= T.maxChain; l++){
-		var _layers = [
-			["n", 0.09, 1.1, 2200, 0.7, 0], ["t", 900, 140, 0.14, "sine", 0.55, 0],
-			["t", 1800, 500, 0.05, "triangle", 0.25, 0], ["n", 0.04, 0.5, 5000, 1.5, 0.03]
-		];
-		if (l > 0){
-			var _rs = [1, 1.25, 1.5];
-			for (var i = 0; i < 3; i++){
-				var _f = 520 * (1 + l * 0.25) * _rs[i];
-				array_push(_layers, ["t", _f, _f * 1.02, 0.25, "triangle", 0.1, 0.04 + i * 0.03]);
-			}
-			array_push(_layers, ["n", 0.2, 0.5 + l * 0.2, 600, 0.6, 0]);
-		}
-		array_push(sndPop, makeSound(_layers));
-	}
-	sndUnpop =		makeSound([["t", 620, 260, 0.12, "sine", 0.25, 0], ["n", 0.06, 0.25, 900, 1, 0]]);
-	sndJump =		makeSound([["t", 330, 640, 0.09, "square", 0.05, 0]]);
-	sndLand =		makeSound([["n", 0.05, 0.25, 500, 1, 0]]);
-	sndBounceTone =	makeSound([["t", 380, 220, 0.07, "sine", 0.3, 0]]);
-	sndBounceNoise = makeSound([["n", 0.03, 0.2, 2500, 2, 0]]);
-	sndBump =		makeSound([["t", 250, 160, 0.06, "sine", 0.15, 0]]);
-	sndNope =		makeSound([["t", 220, 180, 0.1, "square", 0.06, 0], ["t", 200, 150, 0.12, "square", 0.06, 0.12]]);
-	sndFall =		makeSound([["t", 500, 120, 0.4, "triangle", 0.15, 0]]);
-	var _win = [["n", 0.1, 0.6, 1500, 0.8, 0]];
-	var _notes = [523, 659, 784, 1047, 1319];
-	for (var i = 0; i < 5; i++){ array_push(_win, ["t", _notes[i], _notes[i] * 1.01, 0.18, "triangle", 0.18, 0.08 + i * 0.08]); }
-	sndWin = makeSound(_win);
-	sndFlick = makeSound([["n", 0.035, 0.9, 3200, 1.2, 0], ["t", 1400, 350, 0.05, "triangle", 0.3, 0]]);
+	//de geluiden zijn nu gewone WAV-assets (gemaakt met tools/make_sounds.ps1)
+	//makeSound hierboven wordt niet meer gebruikt, maar laat zien hoe ze zijn opgebouwd
+	sndPrepop = [sfxPopPrepop0, sfxPopPrepop1, sfxPopPrepop2, sfxPopPrepop3, sfxPopPrepop4];
+	sndPop = [sfxPopPop0, sfxPopPop1, sfxPopPop2, sfxPopPop3];
+	sndUnpop =		sfxPopUnpop;
+	sndJump =		sfxPopBump;
+	sndLand =		sfxPopLand;
+	sndBounceTone =	sfxPopBounceTone;
+	sndBounceNoise = sfxPopBounceNoise;
+	sndBump =		sfxPopBump;
+	sndNope =		sfxPopNope;
+	sndFall =		sfxPopFall;
+	sndWin =		sfxPopWin;
+	sndFlick =		sfxPopFlick;
 
 	sfx = function(_snd, _gain = 1, _pitch = 1){ audio_play_sound(_snd, 1, false, _gain, 0, _pitch); };
 	rv = function(){ return random_range(0.9, 1.1); };
 #endregion
 
 #region flick & hand
+	//muisknop (in de browser via JS-tellers, zodat loslaten buiten het canvas ook telt)
+	mPressed = false;
+	mReleased = false;
+	lastPressCount = inBrowser ? pop_press_count() : 0;
+	lastReleaseCount = inBrowser ? pop_release_count() : 0;
 	aiming = false;
 	aimSX = 0;
 	aimSY = 0;

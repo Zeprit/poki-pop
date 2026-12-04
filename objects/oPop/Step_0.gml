@@ -2,19 +2,38 @@
 var _dt = min(0.05, delta_time / 1000000);
 frameDt = _dt;
 
+//venster van grootte veranderd? teken op de nieuwe resolutie
+if (inBrowser) && ((browser_width != lastBW) || (browser_height != lastBH) || (pop_get_dpr() != lastDpr)){ fitBrowser(); }
+if (window_get_width() != winW) || (window_get_height() != winH){
+	fitView(window_get_width(), window_get_height());
+}
+
+//muisknop: in de browser via JS (werkt ook buiten het canvas, de browser of op de taakbalk)
+if (inBrowser){
+	var _pc = pop_press_count(), _rc = pop_release_count();
+	mPressed = (_pc != lastPressCount);
+	mReleased = (_rc != lastReleaseCount) || ((aiming) && !pop_mouse_down());
+	lastPressCount = _pc;
+	lastReleaseCount = _rc;
+}else{
+	mPressed = mouse_check_button_pressed(mb_left);
+	//knop niet meer ingedrukt terwijl je richt? dan telt dat ook als loslaten
+	mReleased = mouse_check_button_released(mb_left) || ((aiming) && !mouse_check_button(mb_left));
+}
+
 #region FLICK (richten met de muis, de hand schiet de korrel weg)
 if (aiming){
 	if !(canFlick()){
 		aiming = false;
 	}else{
-		var _dist = point_distance(mouse_x, mouse_y, aimSX, aimSY);
+		var _dist = point_distance(roomMouseX(), roomMouseY(), aimSX, aimSY);
 		aimPower = clamp((_dist - T.dragMin) / (T.dragMax - T.dragMin), 0, 1);
 		if (_dist > T.dragMin){
 			//trek naar achteren, schiet de andere kant op (zoals de slak)
-			aimDir = point_direction(mouse_x, mouse_y, aimSX, aimSY);
+			aimDir = point_direction(roomMouseX(), roomMouseY(), aimSX, aimSY);
 			handState = "aim";
 		}
-		if (mouse_check_button_released(mb_left)){
+		if (mReleased){
 			aiming = false;
 			if (_dist > T.dragMin){
 				var _v = flickVel();
@@ -164,14 +183,14 @@ if (!is_undefined(toast)){
 if (keyboard_check_pressed(ord("R"))){ restart(); }
 if (keyboard_check_pressed(vk_enter) || keyboard_check_pressed(vk_space)) && (won) && (winT > 0.8){ nextLevel(); }
 
-if (mouse_check_button_pressed(mb_left)){
-	var _mx = mouse_x, _my = mouse_y;
+if (mPressed){
+	var _mx = roomMouseX(), _my = roomMouseY();
 	if (point_distance(_mx, _my, 500, 46) < 34){
 		restart();
 	}else{
 		var _clicked = false;
 		for (var i = 0; i < array_length(LEVELS); i++){
-			if (abs(_mx - (300 + i * 12)) < 6) && (abs(_my - 82) < 16){ li = i; restart(); _clicked = true; break; }
+			if (abs(_mx - levelDotX(i)) < 6) && (abs(_my - 82) < 16){ li = i; restart(); _clicked = true; break; }
 		}
 		if (!_clicked){
 			if (won){
